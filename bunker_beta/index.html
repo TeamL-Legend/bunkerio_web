@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Бункер.io Web App</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        body { 
+            font-family: Arial, sans-serif; 
+            background-color: var(--tg-theme-bg-color, #f4f4f4); 
+            color: var(--tg-theme-text-color, #111);
+            padding: 10px;
+            margin: 0;
+            transition: background-color 0.3s;
+        }
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+        }
+        h2 { 
+            color: var(--tg-theme-link-color, #007bff); 
+            border-bottom: 2px solid var(--tg-theme-secondary-bg-color, #eee); 
+            padding-bottom: 5px;
+        }
+        .card-list, .player-list {
+            list-style: none;
+            padding: 0;
+        }
+        .card {
+            background-color: var(--tg-theme-secondary-bg-color, #fff);
+            padding: 15px;
+            margin-bottom: 10px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .card strong {
+            color: var(--tg-theme-link-color, #007bff);
+        }
+        .reveal-button {
+            background-color: var(--tg-theme-button-color, #007bff);
+            color: var(--tg-theme-button-text-color, #fff);
+            border: none;
+            padding: 10px 15px;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-top: 5px;
+            width: 100%;
+        }
+        .reveal-button:disabled {
+            background-color: var(--tg-theme-hint-color, #aaa);
+            cursor: not-allowed;
+        }
+        .status-message {
+            padding: 15px;
+            background-color: var(--tg-theme-secondary-bg-color, #fff);
+            border-radius: 8px;
+            margin-bottom: 15px;
+        }
+        /* Стили для голосования */
+        .vote-button {
+            background-color: #dc3545; /* Красный для изгнания */
+            color: white;
+            padding: 8px 12px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin-left: 10px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <div id="app">
+            <h1 style="text-align: center;">Загрузка данных игры...</h1>
+        </div>
+    </div>
+
+    <script>
+        // --- КОНФИГУРАЦИЯ ---
+        // Получаем данные Telegram Web App
+        const TgWebApp = window.Telegram.WebApp;
+        const TgUser = TgWebApp.initDataUnsafe.user;
+        
+        // ВАЖНО: Chat ID должен быть передан в Web App через URL-параметр или другим способом
+        // Для простоты примера, мы берем его из URL (вы должны передать его из бота)
+        const URL_PARAMS = new URLSearchParams(window.location.search);
+        // Используем 12345 как заглушку, пока не настроен реальный способ передачи
+        const CHAT_ID = parseInt(URL_PARAMS.get('chat_id')) || 12345; 
+        
+        // УКАЖИТЕ ДОМЕН ВАШЕГО API-СЕРВЕРА!
+        const API_BASE_URL = "http://127.0.0.1:8000"; // Например, http://your-api-domain.com
+        
+        // --- УТИЛИТЫ ---
+        async function apiFetch(endpoint, method = 'GET', body = null) {
+            const headers = {'Content-Type': 'application/json'};
+            const config = { method, headers };
+            if (body) {
+                config.body = JSON.stringify(body);
+            }
+            
+            const response = await fetch(`${API_BASE_URL}/${endpoint}`, config);
+            if (!response.ok) {
+                const errorData = await response.json();
+                throw new Error(errorData.detail || 'API Error');
+            }
+            return response.json();
+        }
+
+        // --- ГЛАВНЫЙ ЦИКЛ ОБНОВЛЕНИЯ ---
+        async function fetchGameStatus() {
+            try {
+                const status = await apiFetch(`status/${CHAT_ID}`);
+                renderApp(status);
+            } catch (error) {
+                document.getElementById('app').innerHTML = `<h2 style="color: red;">❌ Ошибка: Не удалось подключиться к API.</h2><p>${error.message}</p>`;
+                console.error("API Error:", error);
+            }
+        }
+
+        // --- РЕНДЕРИНГ ---
+
+        function renderApp(status) {
+            const app = document.getElementById('app');
+            app.innerHTML = ''; // Очистка
+            
+            // Если игра уже закончена (возвращает финальный результат)
+            if (status.status === "ПОБЕДА" || status.status === "УСПЕХ" || status.status === "НЕУДАЧА" || status.status === "critical_fail") {
+                renderFinalResult(status);
+                return;
+            }
+
+            // ЛОББИ (до начала игры)
+            if (!status.is_active) {
+                renderLobby(status);
+                return;
+            }
+
+            // ИГРА АКТИВНА
+            app.innerHTML += `
+                <h2>☢️ Бункер: Раунд ${status.round_num} ☢️</h2>
+                <div class="status-message">
+                    <strong>Катастрофа:</strong> ${status.catastrophe}<br>
+                    <strong>Статус:</strong> ${status.is_voting ? 'Идет голосование' : 'Идет раскрытие карт'}
+                </div>
+            `;
+            
+            renderPlayerList(status.players);
+            
+            if (status.is_voting) {
+                renderVotingPhase(status.players, status.voters_remaining);
+            } else {
+                renderTurnPhase(status);
+            }
+            
+            // Всегда показываем персональные карты
+            renderPlayerCards();
+        }
+
+        function renderLobby(status) {
+            const app = document.getElementById('app');
+            const playersListHTML = status.players.map(p => `<li>${p.name}</li>`).join('');
+            
+            app.innerHTML = `
+                <h2>🚪 Лобби: Ожидание игроков 🚪</h2>
+                <div class="status-message">
+                    <p>Мест занято: <strong>${status.players.length} / ${status.max_players}</strong></p>
+                    <p>Создатель должен нажать "Начать игру" в групповом чате.</p>
+                </div>
+                <h3>Список выживших:</h3>
+                <ul class="player-list">${playersListHTML}</ul>
+                <button class="reveal-button" onclick="handleJoin()">✅ Вступить в игру</button>
+            `;
+        }
+
+        function renderPlayerList(players) {
+             const activePlayers = players.filter(p => p.active);
+             const playersHTML = activePlayers.map(p => `
+                <li style="margin-bottom: 5px;">
+                    ${p.name} ${p.id === TgUser.id ? '(Вы)' : ''}
+                </li>
+             `).join('');
+             document.getElementById('app').innerHTML += `
+                <h3>Активные игроки (${activePlayers.length}):</h3>
+                <ul class="player-list">${playersHTML}</ul>
+             `;
+        }
+
+        function renderTurnPhase(status) {
+            const app = document.getElementById('app');
+            const currentPlayer = status.players.find(p => p.id === status.current_turn_player_id);
+            
+            const turnStatus = currentPlayer 
+                ? `Сейчас ходит: <strong>${currentPlayer.name}</strong>`
+                : 'Очередь ходов формируется...';
+
+            app.innerHTML += `
+                <div class="status-message">
+                    ${turnStatus}
+                </div>
+            `;
+        }
+
+        async function renderPlayerCards() {
+            const app = document.getElementById('app');
+            
+            // Если игрок исключен, не показываем карты
+            if (!status.players.find(p => p.id === TgUser.id)?.active) {
+                 app.innerHTML += '<h3>Вас исключили. Вы наблюдаете.</h3>';
+                 return;
+            }
+            
+            try {
+                const cardData = await apiFetch(`player_cards/${TgUser.id}`);
+                
+                const cardsHTML = cardData.cards.map(c => {
+                    let cardContent = `<p><strong>${c.category}:</strong> ${c.revealed ? c.value : 'Скрыто'}</p>`;
+                    
+                    // Кнопка вскрытия (только если это ход игрока)
+                    const isMyTurn = status.current_turn_player_id === TgUser.id;
+                    const isUnrevealed = !c.revealed;
+
+                    if (isMyTurn && isUnrevealed) {
+                        cardContent += `<button class="reveal-button" onclick="handleReveal('${c.category}')">Вскрыть эту карту</button>`;
+                    }
+                    
+                    return `<li class="card">${cardContent}</li>`;
+                }).join('');
+
+                app.innerHTML += `
+                    <h3>Твои характеристики:</h3>
+                    <ul class="card-list">${cardsHTML}</ul>
+                `;
+
+            } catch (error) {
+                app.innerHTML += `<p style="color: red;">Ошибка загрузки карт.</p>`;
+            }
+        }
+        
+        function renderVotingPhase(players, remaining) {
+            const app = document.getElementById('app');
+            const activePlayers = players.filter(p => p.active);
+            
+            const votingHTML = activePlayers.map(p => `
+                <li class="card" style="display: flex; justify-content: space-between; align-items: center;">
+                    ${p.name}
+                    <button class="vote-button" onclick="handleVote(${p.id})">Изгнать</button>
+                </li>
+            `).join('');
+
+            app.innerHTML += `
+                <h3 style="color: #dc3545;">🚨 ГОЛОСОВАНИЕ!</h3>
+                <div class="status-message">
+                    Осталось проголосовать: <strong>${remaining}</strong> (Ваш голос анонимен).
+                </div>
+                <ul class="card-list">${votingHTML}</ul>
+            `;
+        }
+
+        function renderFinalResult(result) {
+            const app = document.getElementById('app');
+            let resultText = '';
+            let emoji = '❓';
+            
+            if (result.status === "critical_fail") {
+                resultText = `☠️ КРИТИЧЕСКИЙ ПРОВАЛ: ${result.reason}`;
+                emoji = '🚨';
+            } else {
+                resultText = `🎉 ${result.status}! Общий балл: ${result.total_score}`;
+                emoji = result.status === "ПОБЕДА" ? '🏆' : (result.status === "УСПЕХ" ? '✅' : '❌');
+            }
+            
+            app.innerHTML = `
+                <h1 style="text-align: center;">${emoji} ФИНАЛ ИГРЫ ${emoji}</h1>
+                <div class="status-message">
+                    <h3>Результат: ${resultText}</h3>
+                    <p>Выжившие: <strong>${result.survivors.join(' и ')}</strong></p>
+                    <p>Катастрофа: ${result.catastrophe}</p>
+                    <h4>Факторы:</h4>
+                    <ul class="player-list">${result.factors.map(f => `<li>${f}</li>`).join('')}</ul>
+                </div>
+                <button class="reveal-button" onclick="TgWebApp.close()">Закрыть Web App</button>
+            `;
+        }
+
+        // --- ХЭНДЛЕРЫ ДЕЙСТВИЙ ---
+
+        async function handleJoin() {
+            try {
+                const data = {
+                    chat_id: CHAT_ID,
+                    user_id: TgUser.id,
+                    user_name: TgUser.first_name
+                };
+                await apiFetch('join', 'POST', data);
+                TgWebApp.showAlert('✅ Вы вступили в лобби!');
+                fetchGameStatus();
+            } catch (error) {
+                TgWebApp.showAlert('❌ Не удалось вступить: ' + error.message);
+            }
+        }
+
+        async function handleReveal(category) {
+            try {
+                const data = {
+                    user_id: TgUser.id,
+                    card_category: category
+                };
+                const result = await apiFetch('reveal', 'POST', data);
+                
+                TgWebApp.showAlert(`✅ Вскрыта карта: ${result.card.category} - ${result.card.value}`);
+                
+                // В реальной версии, Web App должно закрыться после хода,
+                // или ждать, пока сервер уведомит о начале нового раунда.
+                fetchGameStatus(); 
+            } catch (error) {
+                TgWebApp.showAlert('❌ Ошибка вскрытия: ' + error.message);
+            }
+        }
+
+        async function handleVote(targetId) {
+             try {
+                const data = {
+                    voter_id: TgUser.id,
+                    target_id: targetId
+                };
+                const result = await apiFetch('vote', 'POST', data);
+                
+                if (result.status === "voting_finished") {
+                    TgWebApp.showAlert(`✅ Голосование завершено! Изгнан: ${result.eliminated}`);
+                } else {
+                    TgWebApp.showAlert('✅ Ваш голос учтен!');
+                }
+                
+                fetchGameStatus();
+            } catch (error) {
+                TgWebApp.showAlert('❌ Ошибка голосования: ' + error.message);
+            }
+        }
+
+        // --- ИНИЦИАЛИЗАЦИЯ ---
+        window.onload = function() {
+            // Применяем цветовую схему Telegram
+            document.body.style.backgroundColor = TgWebApp.themeParams.bg_color;
+            TgWebApp.ready();
+            
+            if (!TgUser || !CHAT_ID) {
+                document.getElementById('app').innerHTML = `<h2 style="color: red;">❌ Ошибка: Не удалось получить данные пользователя или Chat ID.</h2>`;
+                return;
+            }
+            
+            // Запускаем цикл обновления статуса
+            fetchGameStatus();
+            // Обновляем статус каждые 3 секунды, чтобы имитировать WebSockets
+            setInterval(fetchGameStatus, 3000); 
+        };
+    </script>
+</body>
+</html>
